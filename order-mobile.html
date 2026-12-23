@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Select A Driver | Platinum Pizzaria</title>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <style>
@@ -147,53 +148,149 @@
             <label for="p">PayPal</label><br>
             <input type="radio" id="r" name="payment_method" value="ROTK E-port" required>
             <label for="r">ROTK E-port</label><br>
+            <div id="eport-fields" style="display:none;margin:12px 0;padding:12px;border:1px solid #555;background:#fff">
+              <strong>ROTK E-port payment</strong>
+              <p>Enter the card UUID and PIN associated with your E-port card.</p>
+              <label for="eport_uuid">Card UUID</label><br>
+              <input id="eport_uuid" name="eport_uuid" type="text" autocomplete="off" disabled><br>
+              <label for="eport_pin">Card PIN</label><br>
+              <input id="eport_pin" name="eport_pin" type="password" autocomplete="off" disabled><br>
+              <strong>Amount: <span id="eport-total">KUDOS 0.00</span></strong>
+            </div>
+            <input type="radio" id="taler_payment" name="payment_method" value="GNU Taler" required>
+            <label for="taler_payment">GNU Taler (KUDOS)</label><br>
+            <p id="taler-price-note" style="background:#fff3cd;padding:10px;border:1px solid #856404">
+              Prices: Personal Pizza 5, One Man Combo 7, Group Pizza 10, Garlic Bread 6 KUDOS.
+              <br><strong>GNU Taler total: <span id="taler-total">KUDOS 0.00</span></strong>
+            </p>
             <br><br>
             <input type="submit" value="Place Order">
         </div>
     </form>
 </div>
 <script>
-// 1. Initialize Supabase
+// Initialize Supabase and rewards account status.
 const _supabaseUrl = 'https://rrpnmxucqlpaaueufsmb.supabase.co';
-const _supabaseKey = 'sb_publishable_scPdBcRV7V0X_VN1IaZPsw_BxxCvxmN';
-
+const _supabaseKey = 'sb_publishable_scPdBcRV7V0X_N1IaZPsw_BxxCvxmN';
 const db = supabase.createClient(_supabaseUrl, _supabaseKey);
-
-const accountNote=document.getElementById('account-note');
-db.auth.getSession().then(({data:{session}})=>{ accountNote.textContent=session?.user ? `Signed in as ${session.user.email}. This order will be linked to your rewards account.` : 'Not signed in. You can still order, but this order will not be linked to a rewards account.'; });
+const accountNote = document.getElementById('account-note');
+db.auth.getSession().then(({data:{session}}) => {
+    accountNote.textContent = session?.user
+        ? `Signed in as ${session.user.email}. This order will be linked to your rewards account.`
+        : 'Not signed in. You can still order, but this order will not be linked to a rewards account.';
+});
 
 const orderForm = document.getElementById('orderForm');
+const MENU_PRICES = { personpizza: 5, onemancombo: 7, gpizza: 10, garbread: 6 };
+const quantityFields = Object.keys(MENU_PRICES);
+const talerTotalDisplay = document.getElementById('taler-total');
+const eportTotalDisplay = document.getElementById('eport-total');
+const eportFields = document.getElementById('eport-fields');
+const eportUuidInput = document.getElementById('eport_uuid');
+const eportPinInput = document.getElementById('eport_pin');
 
-orderForm.addEventListener('submit', async (e) => {
+function getMenuOrderTotal(formData) {
+    return quantityFields.reduce((total, field) => {
+        const quantity = Number.parseInt(formData.get(field), 10) || 0;
+        return total + quantity * MENU_PRICES[field];
+    }, 0);
+}
+function updatePaymentPreview() {
+    const total = getMenuOrderTotal(new FormData(orderForm));
+    talerTotalDisplay.textContent = 'KUDOS ' + total.toFixed(2);
+    eportTotalDisplay.textContent = 'KUDOS ' + total.toFixed(2);
+}
+function updateEportFields() {
+    const selected = orderForm.querySelector('input[name="payment_method"]:checked')?.value === 'ROTK E-port';
+    eportFields.style.display = selected ? 'block' : 'none';
+    eportUuidInput.disabled = !selected;
+    eportPinInput.disabled = !selected;
+    eportUuidInput.required = selected;
+    eportPinInput.required = selected;
+}
+quantityFields.forEach(field => orderForm.elements[field].addEventListener('input', updatePaymentPreview));
+orderForm.querySelectorAll('input[name="payment_method"]').forEach(radio => radio.addEventListener('change', updateEportFields));
+updatePaymentPreview();
+updateEportFields();
+
+async function chargeEportCard(formData, amount) {
+    const response = await fetch('https://rotk-eport.duckdns.org/charge_card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: new URLSearchParams({
+            uuid: String(formData.get('eport_uuid') || '').trim(),
+            pin: String(formData.get('eport_pin') || ''),
+            merchant_uuid: 'B5C37E67-B33A-4F62-A997-3C97197162DA',
+            amount: amount.toFixed(2)
+        })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.success !== true) {
+        throw new Error(result.message || 'ROTK E-port payment was declined or the payment server could not be reached.');
+    }
+    return result;
+}
+
+orderForm.addEventListener('submit', async e => {
     e.preventDefault();
-
-    const formData = new FormData(orderForm);
-    
-    const customerName = formData.get('customer_name');
-    const selectedDriver = formData.get('driver');
-
-    const { data: { session } } = await db.auth.getSession();
-
-    const orderData = {
-        user_id: session?.user?.id || null,
-        driver: selectedDriver,
-        name: customerName,
-        personpizza: parseInt(formData.get('personpizza')) || 0,
-        onemancombo: parseInt(formData.get('onemancombo')) || 0,
-        gpizza: parseInt(formData.get('gpizza')) || 0,
-        garbread: parseInt(formData.get('garbread')) || 0,
-        cardtype: formData.get('payment_method')
-    };
-
-    const { data, error } = await db
-        .from('orders') 
-        .insert([orderData]);
-
-    if (error) {
-        console.error('Supabase Error:', error);
-        alert('Error: ' + error.message);
-    } else {
+    const submitButton = orderForm.querySelector('input[type="submit"]');
+    submitButton.disabled = true;
+    submitButton.value = 'Processing...';
+    try {
+        const formData = new FormData(orderForm);
+        const customerName = String(formData.get('customer_name') || '').trim();
+        const selectedDriver = String(formData.get('driver') || '');
+        const { data: { session } } = await db.auth.getSession();
+        const orderData = {
+            user_id: session?.user?.id || null,
+            driver: selectedDriver,
+            name: customerName,
+            personpizza: parseInt(formData.get('personpizza'), 10) || 0,
+            onemancombo: parseInt(formData.get('onemancombo'), 10) || 0,
+            gpizza: parseInt(formData.get('gpizza'), 10) || 0,
+            garbread: parseInt(formData.get('garbread'), 10) || 0,
+            cardtype: formData.get('payment_method')
+        };
+        if (orderData.personpizza + orderData.onemancombo + orderData.gpizza + orderData.garbread === 0) {
+            throw new Error('Please select at least one menu item.');
+        }
+        if (orderData.cardtype === 'GNU Taler') {
+            const amount = getMenuOrderTotal(formData);
+            if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Please enter a valid order quantity.');
+            const pendingOrderJson = JSON.stringify(orderData);
+            try { localStorage.setItem('platinumTalerPendingOrder', pendingOrderJson); } catch (err) {
+                console.warn('Could not save pending order in localStorage:', err);
+            }
+            sessionStorage.setItem('platinumTalerPendingOrder', pendingOrderJson);
+            const createResponse = await fetch('/api/taler/create-order', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(orderData)
+            });
+            const created = await createResponse.json();
+            if (!createResponse.ok || !created.order_id) throw new Error(created.error || 'GNU Taler could not create the payment.');
+            try {
+                localStorage.setItem('platinumTalerOrderId', created.order_id);
+                localStorage.setItem('platinumTalerBackendUrl', created.backend_url);
+            } catch (err) { console.warn('Could not save Taler order details:', err); }
+            sessionStorage.setItem('platinumTalerOrderId', created.order_id);
+            sessionStorage.setItem('platinumTalerBackendUrl', created.backend_url);
+            window.location.assign(created.payment_url);
+            return;
+        }
+        if (orderData.cardtype === 'ROTK E-port') {
+            const amount = getMenuOrderTotal(formData);
+            if (!Number.isFinite(amount) || amount <= 0) throw new Error('Please enter at least one menu item.');
+            await chargeEportCard(formData, amount);
+        }
+        const { error } = await db.from('orders').insert([orderData]);
+        if (error) throw error;
         window.location.href = `thanks.html?driver=${encodeURIComponent(selectedDriver)}&name=${encodeURIComponent(customerName)}`;
+    } catch (error) {
+        console.error('Order submission error:', error);
+        alert('Unable to place order: ' + (error.message || 'Unknown error'));
+        submitButton.disabled = false;
+        submitButton.value = 'Place Order';
     }
 });
 </script>
