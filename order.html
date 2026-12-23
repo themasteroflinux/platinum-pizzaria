@@ -110,10 +110,19 @@
             <label for="p">PayPal</label><br>
             <input type="radio" id="r" name="payment_method" value="ROTK E-port" required>
             <label for="r">ROTK E-port</label><br>
+            <div id="eport-fields" style="display:none;margin:12px 0;padding:12px;border:1px solid #555;background:#fff">
+              <strong>ROTK E-port payment</strong>
+              <p>Enter the card UUID and PIN associated with your E-port card.</p>
+              <label for="eport_uuid">Card UUID</label><br>
+              <input id="eport_uuid" name="eport_uuid" type="text" autocomplete="off" style="width: min(100%, 420px)" disabled><br>
+              <label for="eport_pin">Card PIN</label><br>
+              <input id="eport_pin" name="eport_pin" type="password" autocomplete="off" style="width: min(100%, 220px)" disabled><br>
+              <strong>Amount: <span id="eport-total">KUDOS 0.00</span></strong>
+            </div>
             <input type="radio" id="taler_payment" name="payment_method" value="GNU Taler" required>
             <label for="taler_payment">GNU Taler (KUDOS)</label><br>
             <p id="taler-price-note" style="background:#fff3cd;padding:10px;border:1px solid #856404">
-              Self-hosted GNU Taler checkout. Each menu item is KUDOS 5.00.
+              Self-hosted GNU Taler checkout. Prices: Personal Pizza 5, One Man Combo 7, Group Pizza 10, Garlic Bread 6 KUDOS.
               <br><strong>GNU Taler total: <span id="taler-total">KUDOS 0.00</span></strong>
             </p>
             <br><br>
@@ -133,27 +142,59 @@ db.auth.getSession().then(({data:{session}})=>{ accountNote.textContent=session?
 
 const orderForm = document.getElementById('orderForm');
 
-// GNU Taler inventory prices. All four inventory items are KUDOS 5.00 each.
-const TALER_UNIT_PRICE = 5;
-const talerQuantityFields = ['personpizza', 'onemancombo', 'gpizza', 'garbread'];
+// Menu prices shared by GNU Taler and ROTK E-port checkout.
+const MENU_PRICES = { personpizza: 5, onemancombo: 7, gpizza: 10, garbread: 6 };
+const quantityFields = Object.keys(MENU_PRICES);
 const talerTotalDisplay = document.getElementById('taler-total');
+const eportTotalDisplay = document.getElementById('eport-total');
+const eportFields = document.getElementById('eport-fields');
+const eportUuidInput = document.getElementById('eport_uuid');
+const eportPinInput = document.getElementById('eport_pin');
 
-function getTalerOrderTotal(formData) {
-    return talerQuantityFields.reduce((total, field) => {
+function getMenuOrderTotal(formData) {
+    return quantityFields.reduce((total, field) => {
         const quantity = Number.parseInt(formData.get(field), 10) || 0;
-        return total + (quantity * TALER_UNIT_PRICE);
+        return total + quantity * MENU_PRICES[field];
     }, 0);
 }
 
-function updateTalerTotalPreview() {
-    const total = getTalerOrderTotal(new FormData(orderForm));
+function updatePaymentPreview() {
+    const total = getMenuOrderTotal(new FormData(orderForm));
     talerTotalDisplay.textContent = 'KUDOS ' + total.toFixed(2);
+    eportTotalDisplay.textContent = 'KUDOS ' + total.toFixed(2);
 }
 
-talerQuantityFields.forEach((field) => {
-    orderForm.elements[field].addEventListener('input', updateTalerTotalPreview);
-});
-updateTalerTotalPreview();
+function updateEportFields() {
+    const selected = orderForm.querySelector('input[name="payment_method"]:checked')?.value === 'ROTK E-port';
+    eportFields.style.display = selected ? 'block' : 'none';
+    eportUuidInput.disabled = !selected;
+    eportPinInput.disabled = !selected;
+    eportUuidInput.required = selected;
+    eportPinInput.required = selected;
+}
+
+quantityFields.forEach((field) => orderForm.elements[field].addEventListener('input', updatePaymentPreview));
+orderForm.querySelectorAll('input[name="payment_method"]').forEach((radio) => radio.addEventListener('change', updateEportFields));
+updatePaymentPreview();
+updateEportFields();
+
+async function chargeEportCard(formData, amount) {
+    const response = await fetch('https://rotk-eport.duckdns.org/charge_card', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: new URLSearchParams({
+            uuid: String(formData.get('eport_uuid') || '').trim(),
+            pin: String(formData.get('eport_pin') || ''),
+            merchant_uuid: 'B5C37E67-B33A-4F62-A997-3C97197162DA',
+            amount: amount.toFixed(2)
+        })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.success !== true) {
+        throw new Error(result.message || 'ROTK E-port payment was declined or the payment server could not be reached.');
+    }
+    return result;
+}
 
 orderForm.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -186,7 +227,7 @@ orderForm.addEventListener('submit', async (e) => {
         if (orderData.cardtype === 'GNU Taler') {
             // Keep the merchant API token on the server. This endpoint uses the
             // TALER_API_TOKEN Cloudflare Pages secret and creates a merchant order.
-            const talerTotal = getTalerOrderTotal(formData);
+            const talerTotal = getMenuOrderTotal(formData);
             if (!Number.isSafeInteger(talerTotal) || talerTotal <= 0) {
                 throw new Error('Please enter a valid order quantity.');
             }
@@ -218,7 +259,13 @@ orderForm.addEventListener('submit', async (e) => {
             return;
         }
 
-        // Existing non-Taler payment methods retain their original order submission flow.
+        if (orderData.cardtype === 'ROTK E-port') {
+            const amount = getMenuOrderTotal(formData);
+            if (!Number.isFinite(amount) || amount <= 0) throw new Error('Please enter at least one menu item.');
+            await chargeEportCard(formData, amount);
+        }
+
+        // Save the order only after any ROTK E-port charge has succeeded.
         const { error } = await db.from('orders').insert([orderData]);
         if (error) throw error;
 
